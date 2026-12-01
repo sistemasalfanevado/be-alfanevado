@@ -1961,8 +1961,11 @@ export class ZentraDocumentService {
         lotId: sched?.lot?.id ?? null,
         lotName: sched?.lot?.name ?? null,
         lotCode: sched?.lot?.code ?? null,
+        lotNumber: sched?.lot?.number ?? null,
+        lotBlock: sched?.lot?.block ?? null,
 
         lotComplete: `${sched?.saleType?.name ?? null} ${sched?.lot?.name ?? null}`,
+        lotVercel: `${sched?.lot?.block ?? null}-${sched?.lot?.number ?? null}`,
 
         statusId: sched?.status?.id ?? null,
         statusName: sched?.status?.name ?? null,
