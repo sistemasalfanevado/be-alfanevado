@@ -256,8 +256,8 @@ export class ZentraInstallmentService {
 
   }
 
-  async addMovement(data: any) {
-    await this.createMovement({
+  async addMovement(data: any) { 
+    const movementData = await this.createMovement({
       code: data.code,
       description: data.description,
       documentId: data.documentId,
@@ -272,8 +272,11 @@ export class ZentraInstallmentService {
       idFirebase: !data.idFirebase ? '' : data.idFirebase,
     });
 
-    return this.recalculateInstallmentAndDocument(data.installmentId);
+    this.recalculateInstallmentAndDocument(data.installmentId);
+
+    return movementData
   }
+
 
   async addPayment(data: any) {
 

@@ -1848,7 +1848,22 @@ export class ZentraDocumentService {
         transactionType: true,
         documentStatus: true,
         documentType: true,
-        party: true,
+        party: {
+          include: {
+            partyDocuments: {
+              where: {
+                deletedAt: null,
+                documentHierarchyId: PARTY_DOCUMENT_HIERARCHY.PRINCIPAL,
+              },
+              take: 1,
+              include: {
+                documentType: true,
+                documentHierarchy: true,
+              },
+            },
+            partyRole: true,
+          },
+        },
         currency: true,
         budgetItem: {
           include: {
@@ -1900,6 +1915,8 @@ export class ZentraDocumentService {
         0
       );
 
+      const principalDoc = doc.party?.partyDocuments?.[0];
+
       return {
 
         id: doc.id,
@@ -1927,6 +1944,7 @@ export class ZentraDocumentService {
         partyId: doc.party?.id,
         partyName: doc.party?.name,
         partyAddress: doc.party?.address,
+        partyDocument: principalDoc?.document ?? '',
 
         documentStatusId: doc.documentStatus?.id,
         documentStatusName: doc.documentStatus?.name,

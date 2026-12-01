@@ -214,7 +214,7 @@ export class ZentraMovementService {
 
       partyId: item.document.party.id,
       partyName: item.document.party.name,
-      partyDocument: principalDoc?.document ?? '',
+      partyDocument: principalDoc?.document ?? '', 
 
       movementStatusId: item.movementStatus.id,
       movementStatusName: item.movementStatus.name,
