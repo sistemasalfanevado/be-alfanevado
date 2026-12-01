@@ -134,6 +134,8 @@ import { ZentraPettyCashModule } from './zentra/zentra-transaction/zentra-petty-
 import { ZentraSessionLogModule } from './zentra/zentra-master/zentra-session-log/zentra-session-log.module';
 import { VercelProxyModule } from './zentra/zentra-utils/vercel-proxy/vercel-proxy.module';
 
+import { ZentraGlobalViewModule } from './zentra/zentra-global-view/zentra-global-view.module';
+
 
 
 @Module({
@@ -261,7 +263,8 @@ import { VercelProxyModule } from './zentra/zentra-utils/vercel-proxy/vercel-pro
     // Caja Chica
     ZentraPettyCashStatusModule,
 
-    VercelProxyModule
+    VercelProxyModule,
+    ZentraGlobalViewModule
 
   ],
   exports: [
