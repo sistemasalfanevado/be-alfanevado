@@ -12,14 +12,11 @@ import {
 export interface GlobalPortfoliosProjectsFilter {
     startDate?: string;
     endDate?: string;
-    /** Fecha de referencia para calcular demoras y cuotas vencidas vs. pendientes (ISO / YYYY-MM-DD) */
     asOfDate?: string;
     companyId?: string;
     projectId?: string;
     currencyId?: string;
-    /** IDs de proyectos que el frontend solicita omitir */
     excludedProjectIds?: string[];
-    /** Tolerancia máxima en USD para considerar una cuota PARCIAL como PAGADA (ej. 5) */
     partialToleranceUsd?: number;
 }
 
@@ -64,7 +61,59 @@ export interface InstallmentDetailItem {
     countedAsPaidByTolerance: boolean;
 }
 
+export interface MonthlyCollectionPoint {
+    month: string; // "YYYY-MM"
+    label: string;
+    collectedAmountUsd: number;
+    cumulativeCollectedUsd: number;
+    movementsCount: number;
+    uniqueInstallmentsCount: number;
+    payments?: MonthlyPaymentDetail[];
+}
 
+export interface ProjectCollectionEvolution {
+    projectId: string;
+    projectName: string;
+    companyId: string;
+    companyName: string;
+    totalCollectedUsd: number;
+    months: MonthlyCollectionPoint[];
+}
+
+export interface MonthlyPaymentDetail {
+    paymentDate: string; // "YYYY-MM-DD"
+    partyName: string;
+    lotCode: string;
+    installmentNumber: number | null;
+    amountUsd: number;
+}
+
+export interface UnpaidInstallmentDetail {
+    dueDate: string; // "YYYY-MM-DD"
+    partyName: string;
+    lotCode: string;
+    installmentNumber: number;
+    remainingAmountUsd: number;
+    isOverdue: boolean;
+}
+
+export interface MonthlyUnpaidPoint {
+    month: string; // "YYYY-MM"
+    label: string;
+    unpaidAmountUsd: number;
+    unpaidCount: number;
+    overdueCount: number;
+    unpaidItems?: UnpaidInstallmentDetail[];
+}
+
+export interface ProjectUnpaidEvolution {
+    projectId: string;
+    projectName: string;
+    companyId: string;
+    companyName: string;
+    totalUnpaidUsd: number;
+    months: MonthlyUnpaidPoint[];
+}
 
 @Injectable()
 export class ZentraGlobalViewService {
@@ -609,6 +658,470 @@ export class ZentraGlobalViewService {
                 remainingAmountUsd: this.round2(items.reduce((acc, i) => acc + i.remainingAmountUsd, 0)),
             },
             items,
+        };
+    }
+
+
+
+    async getMonthlyCollectionEvolution(filters: GlobalPortfoliosProjectsFilter = {}) {
+        const exchangeRate = await this.getLatestExchangeRate();
+
+        const excludedSet = new Set<string>([
+            ...this.defaultExcludedProjectIds,
+            ...(filters.excludedProjectIds ?? []),
+        ]);
+        if (filters.projectId) {
+            excludedSet.delete(filters.projectId);
+        }
+
+        const paymentDateFilter: { gte?: Date; lte?: Date } = {};
+        if (filters.startDate) {
+            paymentDateFilter.gte = new Date(filters.startDate);
+        }
+        if (filters.endDate) {
+            paymentDateFilter.lte = new Date(filters.endDate);
+        }
+
+        const movements = await this.prisma.zentraMovement.findMany({
+            where: {
+                deletedAt: null,
+                installmentId: { not: null },
+                transactionTypeId: TRANSACTION_TYPE.ENTRY,
+                ...(filters.startDate || filters.endDate ? { paymentDate: paymentDateFilter } : {}),
+                installment: {
+                    deletedAt: null,
+                    scheduledIncomeDocument: {
+                        deletedAt: null,
+                        transactionNatureId: TRANSACTION_NATURE.VENTA,
+                        document: {
+                            deletedAt: null,
+                            documentCategoryId: DOCUMENT_CATEGORY.CRONOGRAMA,
+                            ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+                            budgetItem: {
+                                definition: {
+                                    project: {
+                                        deletedAt: null,
+                                        ...(filters.projectId ? { id: filters.projectId } : {}),
+                                        ...(filters.companyId ? { companyId: filters.companyId } : {}),
+                                        company: {
+                                            deletedAt: null,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+            include: {
+                document: {
+                    select: {
+                        currencyId: true,
+                    },
+                },
+                installment: {
+                    select: {
+                        id: true,
+                        letra: true,
+                        scheduledIncomeDocument: {
+                            select: {
+                                lot: {
+                                    select: {
+                                        code: true,
+                                        name: true,
+                                    },
+                                },
+                                document: {
+                                    select: {
+                                        party: {
+                                            select: {
+                                                name: true,
+                                            },
+                                        },
+                                        budgetItem: {
+                                            select: {
+                                                definition: {
+                                                    select: {
+                                                        project: {
+                                                            select: {
+                                                                id: true,
+                                                                name: true,
+                                                                companyId: true,
+                                                                company: {
+                                                                    select: {
+                                                                        id: true,
+                                                                        name: true,
+                                                                    },
+                                                                },
+                                                            },
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+            orderBy: {
+                paymentDate: 'asc',
+            },
+        });
+
+        // Estructura: projectId -> monthKey ("YYYY-MM") -> acumulador
+        const byProject = new Map<
+            string,
+            {
+                projectId: string;
+                projectName: string;
+                companyId: string;
+                companyName: string;
+                months: Map<
+                    string,
+                    {
+                        collectedUsd: number;
+                        movementsCount: number;
+                        installmentIds: Set<string>;
+                        payments: MonthlyPaymentDetail[];
+                    }
+                >;
+            }
+        >();
+
+        const globalMonths = new Map<
+            string,
+            {
+                collectedUsd: number;
+                movementsCount: number;
+                installmentIds: Set<string>;
+            }
+        >();
+
+        const allMonthKeys = new Set<string>();
+
+        for (const mov of movements) {
+            const schedDoc = mov.installment?.scheduledIncomeDocument;
+            const project = schedDoc?.document?.budgetItem?.definition?.project;
+            const company = project?.company;
+
+            if (!project || !company) continue;
+            if (excludedSet.has(project.id)) continue;
+
+            const payDate = new Date(mov.paymentDate);
+            if (Number.isNaN(payDate.getTime())) continue;
+
+            const monthKey = `${payDate.getUTCFullYear()}-${String(payDate.getUTCMonth() + 1).padStart(2, '0')}`;
+            allMonthKeys.add(monthKey);
+
+            const executedUsdRaw = Number(mov.executedDolares ?? 0);
+            const amountUsd =
+                executedUsdRaw > 0
+                    ? executedUsdRaw
+                    : this.toDollars(mov.amount, mov.document?.currencyId, exchangeRate);
+
+            if (!byProject.has(project.id)) {
+                byProject.set(project.id, {
+                    projectId: project.id,
+                    projectName: project.name,
+                    companyId: company.id,
+                    companyName: company.name,
+                    months: new Map(),
+                });
+            }
+
+            const projEntry = byProject.get(project.id)!;
+            if (!projEntry.months.has(monthKey)) {
+                projEntry.months.set(monthKey, {
+                    collectedUsd: 0,
+                    movementsCount: 0,
+                    installmentIds: new Set<string>(),
+                    payments: [],
+                });
+            }
+
+            const projMonth = projEntry.months.get(monthKey)!;
+            projMonth.collectedUsd += amountUsd;
+            projMonth.movementsCount += 1;
+            if (mov.installmentId) projMonth.installmentIds.add(mov.installmentId);
+
+            projMonth.payments.push({
+                paymentDate: payDate.toISOString().slice(0, 10),
+                partyName: schedDoc?.document?.party?.name ?? 'Sin cliente',
+                lotCode: schedDoc?.lot?.code || schedDoc?.lot?.name || '-',
+                installmentNumber: mov.installment?.letra ?? null,
+                amountUsd: this.round2(amountUsd),
+            });
+
+            if (!globalMonths.has(monthKey)) {
+                globalMonths.set(monthKey, {
+                    collectedUsd: 0,
+                    movementsCount: 0,
+                    installmentIds: new Set<string>(),
+                });
+            }
+            const gMonth = globalMonths.get(monthKey)!;
+            gMonth.collectedUsd += amountUsd;
+            gMonth.movementsCount += 1;
+            if (mov.installmentId) gMonth.installmentIds.add(mov.installmentId);
+        }
+
+        const sortedMonths = Array.from(allMonthKeys).sort();
+
+        // Serie consolidada global por mes
+        let globalCumulative = 0;
+        const globalEvolution: MonthlyCollectionPoint[] = sortedMonths.map((month) => {
+            const bucket = globalMonths.get(month);
+            const collected = bucket?.collectedUsd ?? 0;
+            globalCumulative += collected;
+
+            return {
+                month,
+                label: month,
+                collectedAmountUsd: this.round2(collected),
+                cumulativeCollectedUsd: this.round2(globalCumulative),
+                movementsCount: bucket?.movementsCount ?? 0,
+                uniqueInstallmentsCount: bucket?.installmentIds.size ?? 0,
+            };
+        });
+
+        // Serie mensual por proyecto
+        const projects: ProjectCollectionEvolution[] = Array.from(byProject.values()).map((proj) => {
+            let cumulative = 0;
+            let totalCollected = 0;
+
+            const series: MonthlyCollectionPoint[] = sortedMonths.map((month) => {
+                const bucket = proj.months.get(month);
+                const collected = bucket?.collectedUsd ?? 0;
+                cumulative += collected;
+                totalCollected += collected;
+
+                return {
+                    month,
+                    label: month,
+                    collectedAmountUsd: this.round2(collected),
+                    cumulativeCollectedUsd: this.round2(cumulative),
+                    movementsCount: bucket?.movementsCount ?? 0,
+                    uniqueInstallmentsCount: bucket?.installmentIds.size ?? 0,
+                    payments: bucket?.payments ?? [],
+                };
+            });
+
+            return {
+                projectId: proj.projectId,
+                projectName: proj.projectName,
+                companyId: proj.companyId,
+                companyName: proj.companyName,
+                totalCollectedUsd: this.round2(totalCollected),
+                months: series,
+            };
+        });
+
+        projects.sort((a, b) => b.totalCollectedUsd - a.totalCollectedUsd);
+
+        return {
+            exchangeRate: this.round4(exchangeRate),
+            months: sortedMonths,
+            globalEvolution,
+            projects,
+        };
+    }
+
+
+    async getMonthlyUnpaidEvolution(filters: GlobalPortfoliosProjectsFilter = {}) {
+        const exchangeRate = await this.getLatestExchangeRate();
+        const referenceDate = this.resolveReferenceDate(filters.asOfDate);
+        const toleranceUsd = this.resolveToleranceUsd(filters.partialToleranceUsd);
+
+        const excludedSet = new Set<string>([
+            ...this.defaultExcludedProjectIds,
+            ...(filters.excludedProjectIds ?? []),
+        ]);
+        if (filters.projectId) {
+            excludedSet.delete(filters.projectId);
+        }
+
+        const documents = await this.prisma.zentraDocument.findMany({
+            where: {
+                deletedAt: null,
+                transactionTypeId: TRANSACTION_TYPE.ENTRY,
+                documentCategoryId: DOCUMENT_CATEGORY.CRONOGRAMA,
+                scheduledIncomeDocuments: {
+                    some: {
+                        deletedAt: null,
+                        transactionNatureId: TRANSACTION_NATURE.VENTA,
+                    },
+                },
+                ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+                budgetItem: {
+                    definition: {
+                        project: {
+                            deletedAt: null,
+                            ...(filters.projectId ? { id: filters.projectId } : {}),
+                            ...(filters.companyId ? { companyId: filters.companyId } : {}),
+                            company: {
+                                deletedAt: null,
+                            },
+                        },
+                    },
+                },
+            },
+            include: {
+                party: true,
+                budgetItem: {
+                    include: {
+                        definition: {
+                            include: {
+                                project: {
+                                    include: {
+                                        company: true,
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                scheduledIncomeDocuments: {
+                    where: {
+                        deletedAt: null,
+                        transactionNatureId: TRANSACTION_NATURE.VENTA,
+                    },
+                    include: {
+                        lot: true,
+                        installments: {
+                            where: { deletedAt: null },
+                            orderBy: [{ dueDate: 'asc' }, { letra: 'asc' }],
+                        },
+                    },
+                },
+            },
+        });
+
+        const byProject = new Map<
+            string,
+            {
+                projectId: string;
+                projectName: string;
+                companyId: string;
+                companyName: string;
+                months: Map<
+                    string,
+                    {
+                        unpaidUsd: number;
+                        unpaidCount: number;
+                        overdueCount: number;
+                        unpaidItems: UnpaidInstallmentDetail[];
+                    }
+                >;
+            }
+        >();
+
+        const allMonthKeys = new Set<string>();
+
+        for (const doc of documents) {
+            const project = doc.budgetItem?.definition?.project;
+            const company = project?.company;
+            if (!project || !company) continue;
+            if (excludedSet.has(project.id)) continue;
+
+            const sched = doc.scheduledIncomeDocuments?.[0];
+            if (!sched) continue;
+
+            for (const inst of sched.installments ?? []) {
+                const instTotalUsd = this.toDollars(inst.totalAmount, inst.currencyId, exchangeRate);
+                const instPaidUsd = this.toDollars(inst.paidAmount, inst.currencyId, exchangeRate);
+                const remainingUsd = Math.max(0, instTotalUsd - instPaidUsd);
+
+                const isExplicitPaid = inst.installmentStatusId === INSTALLMENT_STATUS.PAGADO;
+                const isPartialWithinTolerance =
+                    inst.installmentStatusId === INSTALLMENT_STATUS.PARCIAL &&
+                    remainingUsd <= toleranceUsd;
+                const isPaid = isExplicitPaid || isPartialWithinTolerance || remainingUsd <= 0.0001;
+
+                if (isPaid) continue;
+
+                const dueDate = new Date(inst.dueDate);
+                if (Number.isNaN(dueDate.getTime())) continue;
+
+                const monthKey = `${dueDate.getUTCFullYear()}-${String(dueDate.getUTCMonth() + 1).padStart(2, '0')}`;
+                allMonthKeys.add(monthKey);
+
+                const isOverdue = dueDate.getTime() < referenceDate.getTime();
+
+                if (!byProject.has(project.id)) {
+                    byProject.set(project.id, {
+                        projectId: project.id,
+                        projectName: project.name,
+                        companyId: company.id,
+                        companyName: company.name,
+                        months: new Map(),
+                    });
+                }
+
+                const projEntry = byProject.get(project.id)!;
+                if (!projEntry.months.has(monthKey)) {
+                    projEntry.months.set(monthKey, {
+                        unpaidUsd: 0,
+                        unpaidCount: 0,
+                        overdueCount: 0,
+                        unpaidItems: [],
+                    });
+                }
+
+                const projMonth = projEntry.months.get(monthKey)!;
+                projMonth.unpaidUsd += remainingUsd;
+                projMonth.unpaidCount += 1;
+                if (isOverdue) projMonth.overdueCount += 1;
+
+                projMonth.unpaidItems.push({
+                    dueDate: dueDate.toISOString().slice(0, 10),
+                    partyName: doc.party?.name ?? 'Sin cliente',
+                    lotCode: sched.lot?.code || sched.lot?.name || '-',
+                    installmentNumber: inst.letra,
+                    remainingAmountUsd: this.round2(remainingUsd),
+                    isOverdue,
+                });
+            }
+        }
+
+        const sortedMonths = Array.from(allMonthKeys).sort();
+
+        const projects: ProjectUnpaidEvolution[] = Array.from(byProject.values()).map((proj) => {
+            let totalUnpaid = 0;
+
+            const series: MonthlyUnpaidPoint[] = sortedMonths.map((month) => {
+                const bucket = proj.months.get(month);
+                const unpaid = bucket?.unpaidUsd ?? 0;
+                totalUnpaid += unpaid;
+
+                return {
+                    month,
+                    label: month,
+                    unpaidAmountUsd: this.round2(unpaid),
+                    unpaidCount: bucket?.unpaidCount ?? 0,
+                    overdueCount: bucket?.overdueCount ?? 0,
+                    unpaidItems: bucket?.unpaidItems ?? [],
+                };
+            });
+
+            return {
+                projectId: proj.projectId,
+                projectName: proj.projectName,
+                companyId: proj.companyId,
+                companyName: proj.companyName,
+                totalUnpaidUsd: this.round2(totalUnpaid),
+                months: series,
+            };
+        });
+
+        projects.sort((a, b) => b.totalUnpaidUsd - a.totalUnpaidUsd);
+
+        return {
+            exchangeRate: this.round4(exchangeRate),
+            months: sortedMonths,
+            projects,
         };
     }
 

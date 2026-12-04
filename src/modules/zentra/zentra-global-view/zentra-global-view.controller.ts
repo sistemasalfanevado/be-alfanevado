@@ -18,4 +18,14 @@ export class ZentraGlobalViewController {
     getInstallmentsDetail(@Body() filters: GlobalInstallmentsDetailFilter) {
         return this.globalViewService.getInstallmentsDetail(filters);
     }
+
+    @Post('monthly-collection-evolution')
+    getMonthlyCollectionEvolution(@Body() filters: GlobalPortfoliosProjectsFilter) {
+        return this.globalViewService.getMonthlyCollectionEvolution(filters);
+    }
+
+    @Post('monthly-unpaid-evolution')
+    getMonthlyUnpaidEvolution(@Body() filters: GlobalPortfoliosProjectsFilter) {
+        return this.globalViewService.getMonthlyUnpaidEvolution(filters);
+    }
 }
