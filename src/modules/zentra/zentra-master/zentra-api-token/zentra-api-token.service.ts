@@ -87,6 +87,7 @@ export class ZentraApiTokenService {
       select: {
         id: true,
         name: true,
+        token: true,
         expirationMinutes: true,
         revoked: true,
         createdAt: true,
