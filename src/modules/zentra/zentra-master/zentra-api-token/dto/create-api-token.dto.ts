@@ -1,4 +1,4 @@
-import { IsString, IsInt, Min, IsOptional } from 'class-validator';
+import { IsString, IsInt, Min, IsOptional, IsEmail } from 'class-validator';
 
 export class CreateApiTokenDto {
   @IsString()
@@ -11,4 +11,8 @@ export class CreateApiTokenDto {
   @IsOptional()
   @IsString()
   createdBy?: string; // ID del usuario que lo crea
+
+  @IsOptional()
+  @IsEmail()
+  email?: string; // Email del usuario externo (opcional)
 }

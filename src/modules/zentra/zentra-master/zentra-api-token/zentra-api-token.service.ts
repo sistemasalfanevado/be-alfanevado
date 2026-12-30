@@ -1,49 +1,60 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { CreateApiTokenDto } from './dto/create-api-token.dto';
-import * as crypto from 'crypto';
 
 @Injectable()
 export class ZentraApiTokenService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private jwtService: JwtService,
+  ) {}
 
   /**
-   * Genera un token de API seguro con prefijo y UUID.
-   * Formato: zt_<nombre_sanitized>_<uuid_hash>
+   * Genera un JWT como API token para usuarios externos.
+   * Formato: eyJhbGci... (JWT con payload de email, sub, exp)
+   * Utiliza el mismo JWT_SECRET del login para compatibilidad.
    */
-  private generateTokenValue(name: string): string {
-    const sanitized = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '_')
-      .substring(0, 20);
+  private generateApiTokenJwt(name: string, createdBy?: string, email?: string): string {
+    const payload: Record<string, any> = {
+      sub: createdBy || 'external',
+      name: name,
+      type: 'api_token',
+    };
 
-    const randomPart = crypto.randomBytes(32).toString('hex');
-    
-    return `zt_${sanitized}_${randomPart}`;
+    if (email) {
+      payload.email = email;
+    }
+
+    return this.jwtService.sign(payload, { expiresIn: '7d' });
   }
 
   /**
-   * Crea un nuevo token de API.
-   * - Genera un token único y seguro
-   * - Almacena solo el hash (sha256) en BD
-   * - Retorna el token PLANO al cliente (solo una vez)
+   * Crea un nuevo token de API con formato JWT.
+   * - Genera un JWT autenticado y seguro
+   * - Almacena el JWT en BD (para validación rápida)
+   * - Retorna el token PLANO al cliente
    */
   async create(createDto: CreateApiTokenDto): Promise<{
     id: string;
-    token: string; // Token en texto plano (solo visible aquí)
+    token: string; // Token JWT en texto plano
     name: string;
     expirationMinutes: number;
     expiresAt: Date;
     revoked: boolean;
     createdAt: Date;
   }> {
-    const plainToken = this.generateTokenValue(createDto.name);
-    const hashedToken = crypto.createHash('sha256').update(plainToken).digest('hex');
+    // Generar JWT como token plano
+    const plainToken = this.generateApiTokenJwt(
+      createDto.name,
+      createDto.createdBy,
+      createDto.email,
+    );
 
     const token = await this.prisma.zentraApiToken.create({
       data: {
         name: createDto.name,
-        token: hashedToken,
+        token: plainToken,
         expirationMinutes: createDto.expirationMinutes,
         revoked: false,
         createdBy: createDto.createdBy ?? '',
@@ -53,7 +64,7 @@ export class ZentraApiTokenService {
     // Compute expiresAt from stored expirationMinutes and createdAt
     const expiresAt = new Date(token.createdAt.getTime() + createDto.expirationMinutes * 60 * 1000);
 
-    // Retornamos el token PLANO (solo una vez, nunca se almacena)
+    // Retornamos el token JWT (solo una vez)
     return {
       id: token.id,
       token: plainToken,
@@ -87,7 +98,6 @@ export class ZentraApiTokenService {
       select: {
         id: true,
         name: true,
-        token: true,
         expirationMinutes: true,
         revoked: true,
         createdAt: true,
@@ -123,35 +133,59 @@ export class ZentraApiTokenService {
   }
 
   /**
-   * Valida un token plano contra la BD.
-   * Retorna el token en BD si es válido, null si no.
+   * Valida un token JWT plano.
+   * Decodifica el JWT y verifica firma + expiración.
+   * Retorna datos decodificados si es válido, null si no.
    */
   async validateToken(plainToken: string): Promise<{
-    hashedToken: string;
-    isValid: boolean;
+    valid: boolean;
+    payload?: any;
     isExpired: boolean;
   } | null> {
-    const hashedToken = crypto.createHash('sha256').update(plainToken).digest('hex');
+    if (!plainToken || typeof plainToken !== 'string') {
+      return null;
+    }
 
+    try {
+      // Verificar firma y expiración del JWT
+      const decoded = this.jwtService.verify(plainToken);
+
+      return {
+        valid: true,
+        payload: decoded,
+        isExpired: false,
+      };
+    } catch (error) {
+      if (error.name === 'TokenExpiredError') {
+        return {
+          valid: false,
+          isExpired: true,
+        };
+      }
+      // Firma inválida o token mal formado
+      return null;
+    }
+  }
+
+  /**
+   * Verifica si un token existe en BD y no está revocado.
+   */
+  async isValidInDb(tokenId: string): Promise<boolean> {
     const token = await this.prisma.zentraApiToken.findUnique({
-      where: { token: hashedToken },
+      where: { id: tokenId },
     });
 
-    if (!token) {
-      return null; // Token no existe
-    }
+    if (!token) return false;
+    if (token.revoked) return false;
+    if (token.deletedAt) return false;
 
+    // Verificar expiración basada en expirationMinutes
     const now = new Date();
-    let isExpired = false;
     if (token.createdAt && token.expirationMinutes !== undefined) {
       const expiresAt = new Date(token.createdAt.getTime() + token.expirationMinutes * 60 * 1000);
-      isExpired = now > expiresAt;
+      if (now > expiresAt) return false;
     }
 
-    return {
-      hashedToken,
-      isValid: !token.revoked && !isExpired,
-      isExpired,
-    };
+    return true;
   }
 }
