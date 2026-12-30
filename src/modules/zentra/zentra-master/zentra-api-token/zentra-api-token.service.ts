@@ -101,6 +101,7 @@ export class ZentraApiTokenService {
         expirationMinutes: true,
         revoked: true,
         createdAt: true,
+        token: true,
       },
     });
 
