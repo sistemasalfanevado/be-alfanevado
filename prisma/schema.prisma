@@ -2034,3 +2034,30 @@ model ZentraSessionLog {
 
   @@map("zentra_session_logs")
 }
+
+
+
+model ZentraApiToken {
+  id          String   @id @default(uuid())
+  
+  // El token real (ej: "token_proveedor_a1b2c3d4...")
+  token       String   @unique @db.VarChar(500)
+  
+  // Nombre descriptivo (ej: "Proveedor XYZ - API Access")
+  name        String   @db.VarChar(200)
+  
+  // Token en texto plano cuando se crea (solo visible al crear)
+  // NO se almacena, solo se retorna en la respuesta de creación
+  
+  expirationMinutes Int     @default(60)  // Duración en minutos
+  
+  // ¿Se puede revocar/eliminar? 
+  revoked     Boolean   @default(false)
+  
+  createdBy   String    @db.VarChar(36)  // ID del usuario que lo creó
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+  
+  @@map("zentra_api_token")
+}

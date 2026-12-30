@@ -136,6 +136,8 @@ import { VercelProxyModule } from './zentra/zentra-utils/vercel-proxy/vercel-pro
 
 import { ZentraGlobalViewModule } from './zentra/zentra-global-view/zentra-global-view.module';
 
+import { ZentraApiTokenModule } from './zentra/zentra-master/zentra-api-token/zentra-api-token.module';
+
 
 
 @Module({
@@ -264,7 +266,9 @@ import { ZentraGlobalViewModule } from './zentra/zentra-global-view/zentra-globa
     ZentraPettyCashStatusModule,
 
     VercelProxyModule,
-    ZentraGlobalViewModule
+    ZentraGlobalViewModule,
+
+    ZentraApiTokenModule
 
   ],
   exports: [
